@@ -44,7 +44,8 @@ main{padding:20px 16px 80px}
 .stage canvas{display:block}
 .sheet{position:absolute;left:0;top:0}
 body.tool-text .stage{cursor:text}
-body.tool-crop .stage{cursor:crosshair}
+body.tool-crop .stage,body.tool-cover .stage{cursor:crosshair}
+.item.rect:not(.sel){outline:1px dashed rgba(0,0,0,.35)}
 .item{position:absolute;z-index:3;touch-action:none;cursor:move}
 .item.sel{outline:1.5px dashed var(--accent);outline-offset:2px}
 .item.text{display:flex}
@@ -84,6 +85,7 @@ footer.dlg-foot{display:flex;gap:8px;align-items:center;padding:12px 18px;border
   <div class="group" id="tools">
     <button data-tool="select" class="on" title="Seleziona e sposta (V)">Seleziona</button>
     <button data-tool="text" title="Inserisci testo (T)">Testo</button>
+    <button data-tool="cover" title="Copri o rimuovi una parte (C)">Copri</button>
     <button data-tool="crop" title="Ritaglia pagina (R)">Ritaglia</button>
   </div>
   <button id="btnImage">Immagine / firma</button>
@@ -91,6 +93,10 @@ footer.dlg-foot{display:flex;gap:8px;align-items:center;padding:12px 18px;border
     <label>Dim. <input type="number" id="pSize" value="32" min="4" max="300" step="1"></label>
     <input type="color" id="pColor" value="#111111" title="Colore">
     <button id="pBold" title="Grassetto"><b>G</b></button>
+  </div>
+  <div class="props" title="Proprietà della copertura">
+    <label>Copri <input type="color" id="rColor" value="#ffffff" title="Colore della copertura"></label>
+    <label title="Al salvataggio la pagina diventa un'immagine: sotto il rettangolo non resta niente, nemmeno il testo selezionabile"><input type="checkbox" id="rFlat" checked> rimuovi davvero</label>
   </div>
   <span class="spacer"></span>
   <button id="btnSave" class="primary" disabled>Scarica PDF</button>
@@ -150,7 +156,8 @@ function toast(msg) { const t = $('#toast'); t.textContent = msg; t.classList.ad
 const HINTS = {
   select: 'Clic per selezionare, trascina per spostare. Pallino nell\'angolo: ridimensiona in proporzione; frecce ↔ ↕: allarga o alza liberamente. Doppio clic su un testo per modificarlo. Canc elimina.',
   text: 'Clicca sulla pagina nel punto in cui vuoi scrivere.',
-  crop: 'Trascina un rettangolo sulla pagina (puoi rifarlo per correggere), poi premi «Conferma ritaglio» sopra la pagina oppure Invio.'
+  crop: 'Trascina un rettangolo sulla pagina (puoi rifarlo per correggere), poi premi «Conferma ritaglio» sopra la pagina oppure Invio.',
+  cover: 'Trascina un rettangolo sopra la parte da nascondere. Con «rimuovi davvero» la pagina viene salvata come immagine e sotto non resta niente.'
 };
 function setTool(t) {
   tool = t;
@@ -185,7 +192,7 @@ async function loadPdf(file) {
       const p = await doc.getPage(i);
       const scale = maxW / p.getViewport({ scale: 1 }).width;
       const vp = p.getViewport({ scale });
-      const pg = { index: i - 1, vp, scale, deleted: false, crop: null, items: [] };
+      const pg = { index: i - 1, pdfPage: p, vp, scale, deleted: false, crop: null, items: [] };
       buildCard(pg);
       pages.push(pg);
       const c = pg.canvas;
@@ -248,6 +255,7 @@ function buildCard(pg) {
     const x = e.clientX - r.left, y = e.clientY - r.top;
     if (tool === 'text') { e.preventDefault(); addText(pg, x, y); setTool('select'); }
     else if (tool === 'crop') startCrop(pg, e, x, y);
+    else if (tool === 'cover') startCover(pg, e, x, y);
     else select(null);
   });
 }
@@ -341,7 +349,7 @@ function renderItem(it) {
       if (!it.text.trim()) removeItem(it);
     });
     d.addEventListener('dblclick', () => editText(it));
-  } else {
+  } else if (it.type === 'image') {
     const im = document.createElement('img'); im.src = it.url; im.draggable = false; d.append(im);
   }
   [['c', '', 'Ridimensiona mantenendo le proporzioni'], ['l', '↔', 'Allarga o stringi'], ['b', '↕', 'Alza o abbassa']].forEach(([mode, sym, tip]) => {
@@ -365,6 +373,24 @@ function layoutItem(it) {
     Object.assign(it.txt.style, { fontSize: it.size * it.pg.scale + 'px', color: it.color, fontWeight: it.bold ? '700' : '400', transform: hs !== 1 ? 'scaleX(' + hs + ')' : '' });
     d.style.width = it.txt.offsetWidth * hs + 'px';
   } else { d.style.width = it.w + 'px'; d.style.height = it.h + 'px'; }
+  if (it.type === 'rect') { d.style.background = it.color; d.title = it.flat ? 'Copertura: rimuove davvero il contenuto sotto' : 'Copertura: nasconde soltanto'; }
+}
+function startCover(pg, e, x0, y0) {
+  e.preventDefault();
+  const W = pg.vp.width, H = pg.vp.height;
+  x0 = clamp(x0, 0, W); y0 = clamp(y0, 0, H);
+  const it = addItem(pg, { type: 'rect', x: x0, y: y0, w: 1, h: 1, color: $('#rColor').value, flat: $('#rFlat').checked });
+  const mv = ev => {
+    const r = pg.sheet.getBoundingClientRect();
+    const x = clamp(ev.clientX - r.left, 0, W), y = clamp(ev.clientY - r.top, 0, H);
+    it.x = Math.min(x0, x); it.y = Math.min(y0, y); it.w = Math.abs(x - x0); it.h = Math.abs(y - y0);
+    layoutItem(it);
+  };
+  window.addEventListener('pointermove', mv);
+  window.addEventListener('pointerup', () => {
+    window.removeEventListener('pointermove', mv);
+    if (it.w < 4 || it.h < 4) removeItem(it);
+  }, { once: true });
 }
 function select(it) {
   const a = document.activeElement;
@@ -375,6 +401,8 @@ function select(it) {
     selected.el.classList.add('sel');
     if (selected.type === 'text') {
       $('#pSize').value = selected.size; $('#pColor').value = selected.color; setBold(selected.bold);
+    } else if (selected.type === 'rect') {
+      $('#rColor').value = selected.color; $('#rFlat').checked = selected.flat;
     }
   }
 }
@@ -421,6 +449,7 @@ function startResize(it, e, mode) {
       const dx = ev.clientX - sx, dy = ev.clientY - sy;
       if (mode === 'l') { it.w = Math.max(8, ow - dx); it.x = ox + ow - it.w; }
       else if (mode === 'b') it.h = Math.max(8, oh + dy);
+      else if (it.type === 'rect') { it.w = Math.max(8, ow + dx); it.h = Math.max(8, oh + dy); } // la copertura si allarga liberamente
       else { it.w = Math.max(16, ow + dx); it.h = it.w * ratio; }
       layoutItem(it);
     };
@@ -447,6 +476,8 @@ function editText(it) {
 }
 $('#pSize').addEventListener('input', () => { if (selected?.type === 'text') { selected.size = clamp(+$('#pSize').value || 32, 4, 300); layoutItem(selected); } });
 $('#pColor').addEventListener('input', () => { if (selected?.type === 'text') { selected.color = $('#pColor').value; layoutItem(selected); } });
+$('#rColor').addEventListener('input', () => { if (selected?.type === 'rect') { selected.color = $('#rColor').value; layoutItem(selected); } });
+$('#rFlat').addEventListener('change', () => { if (selected?.type === 'rect') { selected.flat = $('#rFlat').checked; layoutItem(selected); } });
 $('#pBold').addEventListener('pointerdown', e => e.preventDefault()); // non toglie il fuoco al testo
 $('#pBold').onclick = () => { setBold(!curBold); if (selected?.type === 'text') { selected.bold = curBold; layoutItem(selected); } };
 
@@ -462,6 +493,7 @@ window.addEventListener('keydown', e => {
   else if (e.key === 'v' || e.key === 'V') setTool('select');
   else if (e.key === 't' || e.key === 'T') setTool('text');
   else if (e.key === 'r' || e.key === 'R') setTool('crop');
+  else if (e.key === 'c' || e.key === 'C') setTool('cover');
 });
 
 /* ---------- finestra immagine / firma ---------- */
@@ -596,6 +628,22 @@ function dataUrlBytes(u) {
 }
 function hexRgb(h) { const n = parseInt(h.slice(1), 16); return PDFLib.rgb((n >> 16 & 255) / 255, (n >> 8 & 255) / 255, (n & 255) / 255); }
 
+// disegna la pagina originale a ~200 dpi (max 3500 px di lato), ci stampa sopra le coperture e la restituisce come JPEG
+async function flattenPage(pg) {
+  const base = pg.pdfPage.getViewport({ scale: 1 });
+  const k = Math.min(200 / 72, 3500 / Math.max(base.width, base.height));
+  const vp = pg.pdfPage.getViewport({ scale: k });
+  const c = document.createElement('canvas');
+  c.width = Math.round(vp.width); c.height = Math.round(vp.height);
+  const ctx = c.getContext('2d');
+  ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, c.width, c.height);
+  await pg.pdfPage.render({ canvasContext: ctx, viewport: vp }).promise;
+  const f = c.width / pg.vp.width;
+  for (const it of pg.items) if (it.type === 'rect') { ctx.fillStyle = it.color; ctx.fillRect(it.x * f, it.y * f, it.w * f, it.h * f); }
+  const blob = await new Promise(r => c.toBlob(r, 'image/jpeg', 0.92));
+  return new Uint8Array(await blob.arrayBuffer());
+}
+
 $('#btnSave').onclick = async () => {
   const btn = $('#btnSave');
   if (document.activeElement?.isContentEditable) document.activeElement.blur();
@@ -607,17 +655,31 @@ $('#btnSave').onclick = async () => {
     const { PDFDocument, StandardFonts, degrees, pushGraphicsState, popGraphicsState, concatTransformationMatrix } = PDFLib;
     const src = await PDFDocument.load(srcBytes, { ignoreEncryption: true });
     const out = await PDFDocument.create();
-    const copied = await out.copyPages(src, keep.map(p => p.index));
+    // le pagine con una copertura «rimuovi davvero» non vengono copiate: si rifanno da un'immagine,
+    // così nel file non resta nessun oggetto della pagina originale
+    const flatPages = keep.filter(p => p.items.some(it => it.type === 'rect' && it.flat));
+    const vecPages = keep.filter(p => !flatPages.includes(p));
+    const copied = await out.copyPages(src, vecPages.map(p => p.index));
     const fonts = { n: await out.embedFont(StandardFonts.Helvetica), b: await out.embedFont(StandardFonts.HelveticaBold) };
     const charsets = { n: new Set(fonts.n.getCharacterSet()), b: new Set(fonts.b.getCharacterSet()) };
     const imgCache = new Map();
     let replaced = false;
 
-    for (let k = 0; k < keep.length; k++) {
-      const pg = keep[k], page = out.addPage(copied[k]), vp = pg.vp, s = pg.scale;
-      const rot = degrees(((vp.rotation % 360) + 360) % 360);
+    for (const pg of keep) {
+      const vp = pg.vp, s = pg.scale, flat = flatPages.includes(pg);
+      let page, P, rot;
+      if (flat) {
+        const W1 = vp.width / s, H1 = vp.height / s;
+        page = out.addPage([W1, H1]);
+        page.drawImage(await out.embedJpg(await flattenPage(pg)), { x: 0, y: 0, width: W1, height: H1 });
+        P = (x, y) => [x / s, H1 - y / s];
+        rot = degrees(0);
+      } else {
+        page = out.addPage(copied[vecPages.indexOf(pg)]);
+        P = (x, y) => vp.convertToPdfPoint(x, y);
+        rot = degrees(((vp.rotation % 360) + 360) % 360);
+      }
       const cos = Math.cos(rot.angle * Math.PI / 180), sin = Math.sin(rot.angle * Math.PI / 180);
-      const P = (x, y) => vp.convertToPdfPoint(x, y);
 
       for (const it of pg.items) {
         if (it.type === 'text') {
@@ -632,6 +694,10 @@ $('#btnSave').onclick = async () => {
             page.drawText(clean, { x: 0, y: 0, size: it.size, font, color: hexRgb(it.color) });
             page.pushOperators(popGraphicsState());
           });
+        } else if (it.type === 'rect') {
+          if (flat) continue; // già dentro l'immagine della pagina
+          const [ax, ay] = P(it.x, it.y), [bx, by] = P(it.x + it.w, it.y + it.h);
+          page.drawRectangle({ x: Math.min(ax, bx), y: Math.min(ay, by), width: Math.abs(bx - ax), height: Math.abs(by - ay), color: hexRgb(it.color) });
         } else {
           let img = imgCache.get(it.url);
           if (!img) {
@@ -659,7 +725,9 @@ $('#btnSave').onclick = async () => {
     a.download = name + '.pdf';
     document.body.append(a); a.click(); a.remove();
     setTimeout(() => URL.revokeObjectURL(a.href), 10000);
-    toast(replaced ? 'PDF scaricato. Alcuni caratteri speciali non supportati sono diventati «?»' : 'PDF scaricato');
+    toast('PDF scaricato' +
+      (flatPages.length ? '. ' + (flatPages.length === 1 ? '1 pagina salvata' : flatPages.length + ' pagine salvate') + ' come immagine per rimuovere le parti coperte' : '') +
+      (replaced ? '. Alcuni caratteri speciali non supportati sono diventati «?»' : ''));
   } catch (err) {
     console.error(err);
     toast('Errore nel salvataggio: ' + (err.message || err));
