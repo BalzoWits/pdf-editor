@@ -45,7 +45,8 @@ main{padding:20px 16px 80px}
 .sheet{position:absolute;left:0;top:0}
 body.tool-text .stage{cursor:text}
 body.tool-crop .stage,body.tool-cover .stage{cursor:crosshair}
-.item.rect:not(.sel){outline:1px dashed rgba(0,0,0,.35)}
+.item.rect{z-index:2}
+.item.rect:not(.sel):hover{outline:1px dashed rgba(0,0,0,.35)}
 .item{position:absolute;z-index:3;touch-action:none;cursor:move}
 .item.sel{outline:1.5px dashed var(--accent);outline-offset:2px}
 .item.text{display:flex}
@@ -681,7 +682,9 @@ $('#btnSave').onclick = async () => {
       }
       const cos = Math.cos(rot.angle * Math.PI / 180), sin = Math.sin(rot.angle * Math.PI / 180);
 
-      for (const it of pg.items) {
+      // coperture prima di tutto, come a schermo: testi e immagini restano sopra
+      const ordered = [...pg.items.filter(it => it.type === 'rect'), ...pg.items.filter(it => it.type !== 'rect')];
+      for (const it of ordered) {
         if (it.type === 'text') {
           const key = it.bold ? 'b' : 'n', font = fonts[key];
           it.text.split('\n').forEach((line, i) => {
